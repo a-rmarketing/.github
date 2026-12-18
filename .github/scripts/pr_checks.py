@@ -6,6 +6,8 @@ What they do, in plain words:
   2. Fail if a file is too big for git, or is a source file that belongs in Google Drive.
   3. Fail if a link from one file in this repo to another points at nothing.
   4. Warn (not fail) when the pull request changes a rulebook file, so the reviewer reads it closely.
+  5. Warn (not fail) when it changes a skill or a prompt that has saved tests, but adds no line to the
+     tests' run log, so nobody forgets to rerun them.
 
 Changing this file, or the limits below, is a rulebook change. Never weaken a check to make it pass.
 """
@@ -35,7 +37,7 @@ SECRET_TEXT = [
 ]
 
 # Files that set the rules. A change to any of these gets a warning for the reviewer.
-RULEBOOK = re.compile(r"(^|/)(AGENTS\.md|CLAUDE\.md|facts\.md|voice\.md|CHANGES\.md)$|^\.github/|^\.claude/|(^|/)SKILL\.md$")
+RULEBOOK = re.compile(r"(^|/)(AGENTS\.md|CLAUDE\.md|CHANGES\.md|REVIEW\.md|brand\.md|voice\.md|visual\.md|facts\.md|claims\.md)$|^\.github/|^\.claude/|(^|/)SKILL\.md$")
 
 MD_LINK = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 
@@ -90,6 +92,31 @@ def check_links(path, text, problems):
                 problems.append((path, n, f"Broken link: `{target}` doesn't exist in this repo."))
 
 
+SKILL_DIR = re.compile(r"^(.*/skills/[^/]+)/")
+PROMPT_LIBRARY = "guides/prompt-library.md"
+PROMPT_TESTS = "guides/prompt-tests/"
+
+
+def check_tests_rerun(changed, warnings):
+    """Warn when a tested skill or prompt changes but its tests' run log doesn't."""
+    changed_set = set(changed)
+    flagged = set()
+    for path in changed:
+        m = SKILL_DIR.match(path)
+        if not m:
+            continue
+        skill = m.group(1)
+        log = f"{skill}/tests/README.md"
+        if skill in flagged or path.startswith(f"{skill}/tests/"):
+            continue
+        if os.path.isfile(f"{skill}/SKILL.md") and os.path.isfile(log) and log not in changed_set:
+            flagged.add(skill)
+            warnings.append((f"{skill}/SKILL.md", f"This skill has saved tests, but `{log}` has no new line under \"Runs\". Rerun its tests and log the result before merging, or say in the description why not."))
+    if PROMPT_LIBRARY in changed_set and os.path.isdir(PROMPT_TESTS) \
+            and not any(c.startswith(PROMPT_TESTS) for c in changed):
+        warnings.append((PROMPT_LIBRARY, f"The prompt library changed. If a prompt with a saved test in `{PROMPT_TESTS}` changed, rerun that test and log the result before merging."))
+
+
 def main():
     problems, warnings = [], []
 
@@ -121,9 +148,11 @@ def main():
         if ext == ".md":
             check_links(path, text, problems)
 
-    for path in changed_files():
+    changed = changed_files()
+    for path in changed:
         if RULEBOOK.search(path):
             warnings.append((path, "This pull request changes a rulebook file. Read every changed line before approving."))
+    check_tests_rerun(changed, warnings)
 
     summary = []
     for path, line, msg in problems:
